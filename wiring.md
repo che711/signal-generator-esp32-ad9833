@@ -2,13 +2,15 @@
 
 ## Power
 
+The device is powered only through the ESP32 board's USB port (5 V from any
+USB charger or computer port, ≥ 500 mA). The board's own 3.3 V regulator
+feeds everything else. No mains voltage inside the case.
+
 ```
-230V AC → [5V 1A SMPS] → [LC Filter] → 5V rail
-                                          │
-                              ┌───────────┼──────────────┐
-                           ESP32        AD9833        SSD1306
-                          (5V/VIN)    (3.3V via      (3.3V via
-                                       ESP32)         ESP32)
+USB 5V ──→ ESP32 board (USB port) ──→ on-board 3.3V regulator ──→ 3.3V rail
+                                                                     │
+                                                     ┌───────────────┼──────────────┐
+                                                  AD9833          SSD1306         KY-040
 ```
 
 ## ESP32 → AD9833 (SPI / HSPI)
@@ -62,7 +64,7 @@
 
 ```
                     ┌──────────────────────────────────────┐
-   5V ──────────────┤VIN                              GPIO18├──── AD9833 CLK
+   USB 5V ─────────►┤USB                              GPIO18├──── AD9833 CLK
    GND ─────────────┤GND                              GPIO23├──── AD9833 DAT
                     │                                 GPIO5 ├──── AD9833 FSYNC
                     │                                       │
