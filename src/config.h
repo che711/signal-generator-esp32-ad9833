@@ -1,8 +1,15 @@
 #pragma once
 
 // ── Wi-Fi ─────────────────────────────────────────────────
+// Real credentials live in src/secrets.h, which git ignores (see README).
+// Never put them here: this file is public
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#warning "src/secrets.h not found: placeholder WiFi credentials, the device will stay offline"
 #define WIFI_SSID      "your-ssid"
 #define WIFI_PASSWORD  "your-password"
+#endif
 
 // ── Web server ────────────────────────────────────────────
 #define WEB_PORT                80
@@ -48,3 +55,4 @@
 #define LONG_PRESS_MS    800
 #define ACCEL_THRESHOLD   80    // ms between detents to count as fast rotation
 #define ACCEL_MULTIPLIER  10    // step x 10 while spinning fast
+#define ACCEL_DOWN_DIV    10    // fast click down: at most 1/10 of the frequency (min. one step)

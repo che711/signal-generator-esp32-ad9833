@@ -480,7 +480,11 @@ async function setStep(i){
 
 async function nudge(dir){
   const cur=parseFloat(document.getElementById('freqIn').value)||1000;
-  const nv=Math.max(0.1,Math.min(12000000,cur+dir*STEPS[curStep]));
+  // Same rule as SignalGenerator::stepDown(): a step that does not fit is
+  // skipped, otherwise 1 kHz - 1 kHz gives 0.1 Hz and the way back 1000.1 Hz
+  const next=cur+dir*STEPS[curStep];
+  const lowest=curStep===0?0.1:1;
+  const nv=next<lowest?cur:Math.min(12000000,next);
   const d=await api('/set/freq?v='+nv);
   if(d) applyStatus(d);
 }
@@ -745,11 +749,11 @@ void WebUI::_handleStatus() {
     int32_t  rssi      = WiFi.RSSI();
     uint32_t uptime    = millis() / 1000;
 
-    float freq = 0; int waveIdx = 0; int stepIdx = 0;
+    double freq = 0; int waveIdx = 0; int stepIdx = 0;
     const char* waveLbl = ""; const char* stepLbl = "";
     bool outOn = true;
     bool swAct = false, swLog = false;
-    float swF0 = 0, swF1 = 0; uint32_t swT = 0; int swPct = 0;
+    double swF0 = 0, swF1 = 0; uint32_t swT = 0; int swPct = 0;
 
     _withGen([&](){
         freq    = _gen.getFrequency();
@@ -801,8 +805,12 @@ void WebUI::_handleSetFreq() {
         _server.send(400, "text/plain", "missing arg v");
         return;
     }
-    float requested = _server.arg("v").toFloat();
-    float applied = 0;
+    double requested = _server.arg("v").toDouble();
+    if (isnan(requested) || isinf(requested)) {   // toDouble() parses "nan", "inf"
+        _server.send(400, "text/plain", "bad freq: 0.1-12000000 Hz");
+        return;
+    }
+    double applied = 0;
     // Read the applied value inside the mutex — reading it after _withGen
     // would race with the UI task on core 1
     _withGen([&](){ applied = _gen.setFrequency(requested); });
@@ -896,8 +904,8 @@ void WebUI::_handleSweepStart() {
         _server.send(400, "text/plain", "need args: f0, f1, t (seconds)");
         return;
     }
-    float f0 = _server.arg("f0").toFloat();
-    float f1 = _server.arg("f1").toFloat();
+    double f0 = _server.arg("f0").toDouble();
+    double f1 = _server.arg("f1").toDouble();
     float ts = _server.arg("t").toFloat();
     bool  lg = _server.arg("mode") == "log";
     if (lg && (f0 <= 0 || f1 <= 0)) {
@@ -905,8 +913,11 @@ void WebUI::_handleSweepStart() {
         return;
     }
 
+    // NaN, negative or huge t must not reach the integer cast; 0 is rejected
+    uint32_t durMs = (ts >= 0 && ts <= SWEEP_MAX_MS / 1000)
+                         ? (uint32_t)(ts * 1000.0f) : 0;
     bool ok = false;
-    _withGen([&](){ ok = _gen.sweepStart(f0, f1, (uint32_t)(ts * 1000.0f), lg); });
+    _withGen([&](){ ok = _gen.sweepStart(f0, f1, durMs, lg); });
     if (!ok) {
         _server.send(400, "text/plain",
                      "bad sweep params (freq 0.1-12e6 Hz, t 0.2-3600 s, f0 != f1)");

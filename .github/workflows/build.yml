@@ -27,8 +27,8 @@ jobs:
       - name: Install PlatformIO
         run: pip install platformio
 
-      # config.h закоммичен с заглушками SSID/пароля — сборке этого достаточно.
-      # Если secrets вынесем в отдельный файл, здесь появится генерация болванки.
+      # src/secrets.h в репозитории нет: config.h сам подставляет заглушки
+      # SSID/пароля (с предупреждением), сборке этого достаточно.
       - name: Build firmware
         run: pio run
 
