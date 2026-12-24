@@ -14,7 +14,7 @@ restored on boot.
 
 | Feature | Details |
 |---------|---------|
-| Frequency range | **0.1 Hz – 12 MHz** |
+| Frequency range | **0.1 Hz – 12 MHz** (clean sine up to ~5 MHz, see [Output Notes](#output-notes)) |
 | Frequency resolution | **0.1 Hz** |
 | Waveforms | Sine, Triangle, Square, Square/2 |
 | Frequency steps | 0.1 Hz / 1 Hz / 10 Hz / 100 Hz / 1 kHz / 10 kHz / 100 kHz / 1 MHz |
@@ -27,8 +27,8 @@ restored on boot.
 | WiFi watchdog | Automatic reconnect if the connection drops |
 | Display | SSD1306 128×64 OLED (I2C) |
 | Control | KY-040 rotary encoder (interrupt-driven quadrature decoder) |
-| Output | BNC connector (50 Ω) |
-| Power | 5V SMPS + LC filter |
+| Output | Isolated BNC socket, ~300 Ω source (not a 50 Ω output) |
+| Power | 5 V over the ESP32 board's USB port |
 
 ---
 
@@ -128,11 +128,11 @@ Set Reference Signal
 | AD9833 module | DDS signal generator (SPI) |
 | SSD1306 0.96" | OLED display (I2C) |
 | KY-040 | Rotary encoder with push button |
-| 5V 1A SMPS | Power supply (barrel jack 5.5×2.1 mm) |
-| LC filter | Suppresses switching noise from SMPS |
+| USB cable + 5 V USB supply (≥ 500 mA) | Power, plugged into the ESP32 board's USB port; the same port is used for flashing |
 | BNC socket (isolated) | Output connector |
 | 100 Ω resistor | Series protection on BNC output |
 | RG58 coax cable + BNC plugs | Output cable to oscilloscope |
+| 3D-printed case | See [Case](#case) |
 
 ---
 
@@ -159,6 +159,55 @@ AD9833 GND          → BNC shell
 ```
 
 All pins are defined in [src/config.h](src/config.h).
+
+---
+
+## Case
+
+3D-printed enclosure, 50 × 130 × 25 mm (frame, top panel, bottom cover).
+The main file is [docs/case/signal_generator_case.3mf](docs/case/signal_generator_case.3mf):
+a Bambu Studio project (Bambu Lab A1 mini, 0.4 mm nozzle, 0.2 mm layers),
+with every part on its plate, the filament of each part and the print settings.
+
+| Plate | Parts | Filament |
+|-------|-------|----------|
+| 1 `bottom_cover` | bottom cover with a "signal generator" label | PLA grey + PLA black (label) |
+| 2 | encoder spacer and bracket, printed hardware | PETG |
+| 3 `knob_and_hardware` | encoder knob, printed hardware | PETG |
+| 4 `top_panel` | top panel (OLED window, encoder cut-out, ↶↷ label), 30 mm clamp | PLA grey + PLA black (label) |
+| 5 `frame` | frame with vents and the `OUT` label | PLA grey + PLA black (label) |
+
+Printed hardware: 4 × M3×16 screws, 3 × M3 square nuts, 6 × M3 hex nuts,
+2 × M3 washers, 6 × 6×4×0.4 mm spacer rings, 6 × 2×10 mm pins. Metal screws
+and nuts of the same sizes can be used instead and are stronger.
+
+Openings and features of the frame:
+
+- **USB slot** (9 × 3.5 mm) at one end: the only power input, and it also
+  gives access for flashing without opening the case.
+- **BNC hole** (Ø 11.5 mm) at the other end, with an `OUT` label next to it:
+  a 0.6 mm deep inlay in its own colour, flush with the wall.
+- **Vents** in both long walls: 43 hexagons per side, 4.5 mm across flats
+  with 1.5 mm webs. They stand flat side up, so the top of each hole is a
+  short 2.6 mm bridge and the frame prints standing without supports.
+
+### STL files
+
+STL holds one plain mesh, without colours or materials, so each coloured
+label is a separate file in [docs/case/stl/](docs/case/stl/), in the same
+coordinates as its part:
+
+| Part | Body | Label |
+|------|------|-------|
+| Frame | `frame.stl` | `frame_label_OUT.stl` |
+| Top panel | `top_panel.stl` | `top_panel_label_arrows.stl` |
+| Bottom cover | `bottom_cover.stl` | `bottom_cover_label.stl` |
+| Knob, encoder spacer, encoder bracket, clamp | `knob.stl`, `encoder_spacer.stl`, `encoder_bracket.stl`, `clamp_30mm.stl` | — |
+
+For a multicolour print from STL, open the body and the label together and
+load them as **one object with several parts** (Bambu Studio, OrcaSlicer and
+PrusaSlicer offer this when several files are opened at once), then give the
+label part its own filament. For a single-colour print, use the body STL only.
 
 ---
 
@@ -220,6 +269,11 @@ signal-generator-esp32-ad9833/
 │   ├── encoder.h/.cpp    # KY-040 encoder (ISR quadrature decoder, debounced button)
 │   ├── display.h/.cpp    # SSD1306 OLED screens
 │   └── webui.h/.cpp      # WiFi, web server, mDNS, embedded HTML UI
+├── docs/
+│   └── case/
+│       ├── signal_generator_case.3mf  # Bambu Studio project: all parts, colours, print settings
+│       └── stl/                       # one STL per part, coloured labels as separate STLs
+├── .github/workflows/build.yml        # CI: PlatformIO build on push / PR
 ├── wiring.md             # Full wiring guide + ASCII schematic
 ├── platformio.ini
 └── README.md
@@ -245,11 +299,20 @@ signal-generator-esp32-ad9833/
 
 ## Output Notes
 
-- AD9833 output amplitude: ~0.65 Vpp (sine/triangle)
-- For higher amplitude add an op-amp stage (e.g. AD8051, TL071)
-- Square wave output: up to ~3V logic level
-- Add a 100 Ω series resistor on the BNC output to prevent damage on short circuit
-- Use 50 Ω coax (RG58) for best signal integrity above 1 MHz
+- **Amplitude:** ~0.6 Vpp for sine and triangle, fixed. Square is a logic-level
+  signal of about 3.3 Vpp. For more amplitude or an adjustable level add an
+  op-amp stage (e.g. AD8051, TL071).
+- **Output impedance is not 50 Ω.** The AD9833 output already has an internal
+  200 Ω load, and the 100 Ω series resistor (short-circuit protection) adds to
+  it: the source is roughly 300 Ω. Feed a high-impedance input (a 1 MΩ scope
+  input). A 50 Ω termination forms a divider with it and leaves only about
+  0.1 Vpp. The BNC socket is just the connector.
+- **Upper frequency:** the DDS clock is 25 MHz, so 12 MHz is close to the
+  Nyquist limit (12.5 MHz), and AD9833 modules have no reconstruction filter.
+  The sine is clean up to about 1 MHz, usable up to about 5 MHz, and strongly
+  distorted above that (image components at 25 MHz − f). For a clean sine
+  above ~5 MHz add an external low-pass filter with its cutoff around 5–6 MHz.
+- **Cable:** RG58 with BNC plugs works; keep it short (≤ 1 m) above 1 MHz.
 
 ---
 
