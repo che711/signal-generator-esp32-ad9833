@@ -802,6 +802,10 @@ void WebUI::_handleSetFreq() {
         return;
     }
     double requested = _server.arg("v").toDouble();
+    if (isnan(requested) || isinf(requested)) {   // toDouble() parses "nan", "inf"
+        _server.send(400, "text/plain", "bad freq: 0.1-12000000 Hz");
+        return;
+    }
     double applied = 0;
     // Read the applied value inside the mutex — reading it after _withGen
     // would race with the UI task on core 1
@@ -905,8 +909,11 @@ void WebUI::_handleSweepStart() {
         return;
     }
 
+    // NaN, negative or huge t must not reach the integer cast; 0 is rejected
+    uint32_t durMs = (ts >= 0 && ts <= SWEEP_MAX_MS / 1000)
+                         ? (uint32_t)(ts * 1000.0f) : 0;
     bool ok = false;
-    _withGen([&](){ ok = _gen.sweepStart(f0, f1, (uint32_t)(ts * 1000.0f), lg); });
+    _withGen([&](){ ok = _gen.sweepStart(f0, f1, durMs, lg); });
     if (!ok) {
         _server.send(400, "text/plain",
                      "bad sweep params (freq 0.1-12e6 Hz, t 0.2-3600 s, f0 != f1)");

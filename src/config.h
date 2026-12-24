@@ -1,8 +1,8 @@
 #pragma once
 
 // ── Wi-Fi ─────────────────────────────────────────────────
-#define WIFI_SSID      "your-ssid"
-#define WIFI_PASSWORD  "your-password"
+#define WIFI_SSID      "SkyNet"
+#define WIFI_PASSWORD  "password"
 
 // ── Web server ────────────────────────────────────────────
 #define WEB_PORT                80
@@ -48,3 +48,4 @@
 #define LONG_PRESS_MS    800
 #define ACCEL_THRESHOLD   80    // ms between detents to count as fast rotation
 #define ACCEL_MULTIPLIER  10    // step x 10 while spinning fast
+#define ACCEL_DOWN_DIV    10    // fast click down: at most 1/10 of the frequency (min. one step)

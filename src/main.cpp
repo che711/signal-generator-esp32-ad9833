@@ -108,6 +108,10 @@ void loop() {
         case ENC_CCW: {
             int m = enc.isFast() ? ACCEL_MULTIPLIER : 1;
             if (xSemaphoreTake(genMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                // A fixed x10 would run 750 kHz down to zero in 8 clicks with a
+                // 10 kHz step, so a fast click takes a share of the frequency
+                int cap = (int)(gen.getFrequency() / gen.getStepHz() / ACCEL_DOWN_DIV);
+                m = constrain(cap, 1, m);
                 for (int i = 0; i < m; i++) gen.stepDown();
                 Serial.printf("[ENC] CCW → %.2f Hz\n", gen.getFrequency());
                 xSemaphoreGive(genMutex);
@@ -117,8 +121,14 @@ void loop() {
         }
         case ENC_CLICK:
             if (xSemaphoreTake(genMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-                gen.nextWave();
-                Serial.printf("[BTN] wave → %s\n", gen.waveLabel());
+                // Output off: the click turns it back on. OFF survives a
+                // reboot, so without WiFi there would be no other way
+                if (!gen.getOutput()) {
+                    gen.setOutput(true);
+                } else {
+                    gen.nextWave();
+                    Serial.printf("[BTN] wave → %s\n", gen.waveLabel());
+                }
                 xSemaphoreGive(genMutex);
             }
             changed = true;

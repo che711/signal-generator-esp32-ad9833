@@ -21,11 +21,11 @@ restored on boot.
 | Acceleration | Fast encoder spin = 10× bigger step |
 | Web interface | Embedded single-page UI: set frequency/waveform/step, sweep control, curl cheatsheet, live system stats |
 | Sweep | Linear / logarithmic frequency sweep, 0.2 s – 1 h, phase-continuous |
-| Output enable | Mute button (web/API): DDS sleep, settings kept, state survives reboot |
+| Output enable | Mute button (web/API): DDS sleep, settings kept, state survives reboot. An encoder click also turns the output back on |
 | Addressing | IP address shown on the OLED at boot; optional mDNS alias `http://dds-gen.local` |
 | Persistence | Auto-save to NVS 5 s after the last change + manual save from web UI |
 | WiFi watchdog | Automatic reconnect if the connection drops |
-| Display | SSD1306 128×64 OLED (I2C) |
+| Display | SSD1306 128×64 OLED (I2C), frequency shown down to the current step |
 | Control | KY-040 rotary encoder (interrupt-driven quadrature decoder) |
 | Output | Isolated BNC socket, ~300 Ω source (not a 50 Ω output) |
 | Power | 5 V over the ESP32 board's USB port |
@@ -39,8 +39,8 @@ restored on boot.
 | Action | Result |
 |--------|--------|
 | Rotate encoder | Increase / decrease frequency by current step |
-| Fast rotation | Step × 10 acceleration |
-| Short press | Cycle waveform (SINE → TRI → SQR → SQR/2) |
+| Fast rotation | Step × 10 acceleration (turning down, at most 10% of the frequency per click, but never less than one step) |
+| Short press | Cycle waveform (SINE → TRI → SQR → SQR/2). If the output is OFF, turn it on |
 | Long press (>0.8s) | Cycle frequency step decade |
 
 ### Web interface
@@ -74,7 +74,8 @@ HTTP API used by the page (usable from scripts too):
 | `GET /sweep/stop` | Stop sweep mid-run: frequency stays at its current value. A sweep that finishes on its own returns to the pre-sweep frequency |
 
 Every `/set/*` and `/sweep/*` endpoint replies with the same JSON as `/status`,
-reflecting the state actually applied (values are clamped to valid ranges).
+reflecting the state actually applied (frequency is clamped to the valid range;
+`nan`/`inf` and bad sweep parameters get a 400).
 
 <details>
 <summary><b>curl examples</b> — scripts, Robot Framework, lab automation</summary>

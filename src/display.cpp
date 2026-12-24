@@ -47,7 +47,7 @@ void Display::drawIP(const String& ip) {
 //
 //  px 0–12  ▌ WAVE: SINE          [W] ▌  ← inverted bar
 //  px 13    ─────────────────────────── ← separator
-//  px 14–34 ▌      1.000 kHz          ▌  ← logisoso16 (frequency)
+//  px 14–34 ▌      1.000 kHz          ▌  ← logisoso16 (9x15B if too wide)
 //  px 35    ─────────────────────────── ← separator
 //  px 36–44 ▌ STEP: 1kHz              ▌  ← 5x7
 //  px 45–53 ▌ MyNetwork               ▌  ← 5x7 (SSID)
@@ -79,8 +79,14 @@ void Display::drawMain(
     // ── Frequency: logisoso16, centered ───────────────────
     _u8g2.setFont(u8g2_font_logisoso16_tf);
     int fw = _u8g2.getStrWidth(freqStr.c_str());
+    int fy = 33;
+    if (fw > 128) {                 // 10+ MHz with a 0.1 Hz step
+        _u8g2.setFont(u8g2_font_9x15B_tr);
+        fw = _u8g2.getStrWidth(freqStr.c_str());
+        fy = 30;
+    }
     int fx = max(0, (128 - fw) / 2);
-    _u8g2.drawStr(fx, 33, freqStr.c_str());
+    _u8g2.drawStr(fx, fy, freqStr.c_str());
 
     // ── Separator ─────────────────────────────────────────
     _u8g2.drawHLine(0, 35, 128);

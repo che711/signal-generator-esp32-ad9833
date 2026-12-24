@@ -49,6 +49,7 @@ void SignalGenerator::_loadSettings() {
     _outOn     = _prefs.getUChar("out", 1) != 0;
     _prefs.end();
 
+    if (isnan(f)) f = 1000.0;       // constrain() lets NaN through
     _freq = constrain(f, FREQ_MIN, FREQ_MAX);
     _wave = (w < WAVE_COUNT) ? (WaveType)w : WAVE_SINE;
     _step = (s < STEP_COUNT) ? (FreqStep)s : STEP_1KHZ;
@@ -100,7 +101,16 @@ void SignalGenerator::_writeFreq() {
 }
 
 void SignalGenerator::stepUp()   { setFrequency(_freq + getStepHz()); }
-void SignalGenerator::stepDown() { setFrequency(_freq - getStepHz()); }
+
+// A step that does not fit is skipped instead of being clamped to FREQ_MIN:
+// otherwise one click at 1 kHz with a 1 kHz step drops to 0.1 Hz, and the way
+// back up gives 1000.1 Hz. Below 1 Hz only the 0.1 Hz step can go
+void SignalGenerator::stepDown() {
+    double next   = _freq - getStepHz();
+    double lowest = (_step == STEP_01HZ) ? FREQ_MIN : 1.0;
+    // Still goes through setFrequency(): any turn cancels a running sweep
+    setFrequency(next < lowest ? _freq : next);
+}
 
 // ── Sweep ─────────────────────────────────────────────────
 //
@@ -113,8 +123,9 @@ void SignalGenerator::stepDown() { setFrequency(_freq - getStepHz()); }
 // stays clean — no clicks.
 
 bool SignalGenerator::sweepStart(double f0, double f1, uint32_t durMs, bool logMode) {
-    if (f0 < FREQ_MIN || f0 > FREQ_MAX) return false;
-    if (f1 < FREQ_MIN || f1 > FREQ_MAX) return false;
+    // Written as !(in range) so that NaN is rejected too
+    if (!(f0 >= FREQ_MIN && f0 <= FREQ_MAX)) return false;
+    if (!(f1 >= FREQ_MIN && f1 <= FREQ_MAX)) return false;
     if (f0 == f1)                       return false;
     if (durMs < SWEEP_MIN_MS || durMs > SWEEP_MAX_MS) return false;
 
@@ -231,8 +242,12 @@ const char* SignalGenerator::stepLabel() const {
 
 String SignalGenerator::freqLabel() const {
     double f = _freq;
-    if      (f >= 1000000.0) return String(f / 1000000.0, 4) + " MHz";
-    else if (f >= 1000.0)    return String(f / 1000.0,    3) + " kHz";
+    // Enough decimals to see one encoder step: 0.1 Hz is the 4th decimal in
+    // kHz and the 7th in MHz, each bigger step (x10) needs one less
+    int khzDec = (_step < 1) ? 4 : 3;
+    int mhzDec = (_step < 3) ? 7 - _step : 4;
+    if      (f >= 1000000.0) return String(f / 1000000.0, mhzDec) + " MHz";
+    else if (f >= 1000.0)    return String(f / 1000.0,    khzDec) + " kHz";
     // Below 1 kHz the fractional part matters (step can be 0.1 Hz),
     // so 123.5 Hz must not be shown as "123 Hz"
     double frac = f - (long)f;
