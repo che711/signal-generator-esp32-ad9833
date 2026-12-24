@@ -31,15 +31,22 @@ public:
         return _changedFlag.exchange(false);
     }
 
+    // Same for the WiFi link: true once after it went up or down
+    bool consumeNetChanged() {
+        return _netChangedFlag.exchange(false);
+    }
+
 private:
     SignalGenerator&  _gen;
     SemaphoreHandle_t _genMutex;
     WebServer         _server;
-    bool             _connected;
+    std::atomic<bool> _connected;      // also read by loop() on core 1
     bool             _serverStarted;   // routes are registered exactly once
     bool             _mdnsStarted;
     std::atomic<bool> _changedFlag;
+    std::atomic<bool> _netChangedFlag;
     uint32_t         _lastWifiCheckMs;
+    uint32_t         _wifiAttemptMs;   // start of the current connection attempt
 
     // ── CPU load monitor ──────────────────────────────────
     static volatile uint32_t _s_idle0;   // idle hook counters
@@ -65,15 +72,17 @@ private:
     void _handleSetFreq();
     void _handleSetWave();
     void _handleSetStep();
+    void _handleStep(bool up);
     void _handleSave();
     void _handleSetOut();
     void _handleReboot();
     void _handleSweepStart();
     void _handleSweepStop();
 
-    // Helper: take the mutex, run the action, release it.
-    // Returns false if the mutex was not acquired within timeout
-    bool _withGen(std::function<void()> fn, TickType_t timeout = pdMS_TO_TICKS(50));
+    // Helper for request handlers: take the mutex, run the action, release it.
+    // If the mutex is not acquired in time, replies 503 and returns false —
+    // the handler must then return without sending anything else
+    bool _withGen(std::function<void()> fn);
 
     static const char _HTML[];
 };

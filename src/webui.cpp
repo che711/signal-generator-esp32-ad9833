@@ -1,4 +1,5 @@
 #include "webui.h"
+#include <cmath>
 
 volatile uint32_t WebUI::_s_idle0 = 0;
 volatile uint32_t WebUI::_s_idle1 = 0;
@@ -126,7 +127,8 @@ body{
   transform:translateX(-50%);
   padding:11px 24px;border-radius:10px;
   font-size:.9rem;font-weight:600;
-  opacity:0;transition:opacity .3s;pointer-events:none;white-space:nowrap;
+  opacity:0;transition:opacity .3s;pointer-events:none;
+  width:max-content;max-width:90vw;text-align:center;
 }
 .toast.ok{background:var(--green-bg);color:var(--green);border:1px solid var(--green)}
 .toast.err{background:#2e0a0a;color:#f87171;border:1px solid #f87171}
@@ -370,9 +372,6 @@ details.api-details[open] summary::before{content:'\25BE  '}
 <div class="toast" id="toast"></div>
 
 <script>
-let curStep = 4;
-const STEPS = [0.1,1,10,100,1000,10000,100000,1000000];
-
 function fmtSplit(hz){
   if(hz>=1e6) return [(hz/1e6).toFixed(4),'MHz'];
   if(hz>=1e3) return [(hz/1e3).toFixed(3),'kHz'];
@@ -406,7 +405,6 @@ function applyStatus(d){
     const c = i===d.waveIdx ? 'var(--purple)' : '#8892b0';
     btn.querySelectorAll('path,polyline').forEach(el=>el.setAttribute('stroke',c));
   });
-  curStep=d.stepIdx;
   applySweep(d.sweep);
   applyOut(d.out!==false);
 
@@ -455,7 +453,7 @@ async function poll(){
 async function api(url){
   try{
     const r=await fetch(url);
-    if(!r.ok){ toast('Error '+r.status,'err'); return null; }
+    if(!r.ok){ toast(await r.text()||'Error '+r.status,'err'); return null; }
     return await r.json();
   }catch(e){ toast('No connection','err'); return null; }
 }
@@ -465,7 +463,8 @@ async function setFreq(){
   const v=parseFloat(el.value);
   if(isNaN(v)||v<0.1||v>12000000){toast('Valid: 0.1 Hz – 12 MHz','err');return;}
   el.blur();                       // hand the field back to poll()
-  await fetch('/set/freq?v='+v); poll();
+  const d=await api('/set/freq?v='+v);
+  if(d) applyStatus(d);
 }
 
 async function setWave(i){
@@ -478,21 +477,19 @@ async function setStep(i){
   if(d) applyStatus(d);
 }
 
+// The device does the arithmetic: the page may lag behind the encoder by up to
+// 2 s, and quick clicks would all start from the same stale value
 async function nudge(dir){
-  const cur=parseFloat(document.getElementById('freqIn').value)||1000;
-  // Same rule as SignalGenerator::stepDown(): a step that does not fit is
-  // skipped, otherwise 1 kHz - 1 kHz gives 0.1 Hz and the way back 1000.1 Hz
-  const next=cur+dir*STEPS[curStep];
-  const lowest=curStep===0?0.1:1;
-  const nv=next<lowest?cur:Math.min(12000000,next);
-  const d=await api('/set/freq?v='+nv);
+  const d=await api(dir>0?'/step/up':'/step/down');
   if(d) applyStatus(d);
 }
 
 async function saveSettings(){
-  const r=await fetch('/save');
-  if(r.ok) toast('Saved to memory \u2713');
-  else toast('Save failed','err');
+  try{
+    const r=await fetch('/save');
+    if(r.ok) toast('Saved to memory \u2713');
+    else toast('Save failed','err');
+  }catch(e){ toast('No connection','err'); }
 }
 
 document.getElementById('freqIn')
@@ -627,13 +624,12 @@ setInterval(poll,2000);
 WebUI::WebUI(SignalGenerator& gen, SemaphoreHandle_t genMutex)
     : _gen(gen), _genMutex(genMutex), _server(WEB_PORT), _connected(false),
       _serverStarted(false), _mdnsStarted(false), _changedFlag(false),
-      _lastWifiCheckMs(0)
+      _netChangedFlag(false), _lastWifiCheckMs(0), _wifiAttemptMs(0)
 {}
 
 void WebUI::begin() {
     _initCpuMon();
-    _connectWiFi();
-    if (_connected) _startServer();
+    _connectWiFi();     // does not wait: checkWiFi() picks up the result
 }
 
 void WebUI::handle() {
@@ -642,15 +638,29 @@ void WebUI::handle() {
 
 void WebUI::checkWiFi() {
     uint32_t now = millis();
-    if (now - _lastWifiCheckMs < WIFI_RECONNECT_MS) return;
+    if (now - _lastWifiCheckMs < WIFI_POLL_MS) return;
     _lastWifiCheckMs = now;
-    if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("[WiFi] Lost, reconnecting...");
-        _connected = false;
+
+    bool up = (WiFi.status() == WL_CONNECTED);
+    if (up != _connected) {
+        _connected = up;
+        _netChangedFlag = true;         // loop() refreshes the OLED
+        if (up) {
+            Serial.printf("[WiFi] IP: %s\n", WiFi.localIP().toString().c_str());
+            _startServer();
+        } else {
+            Serial.println("[WiFi] Lost, reconnecting...");
+            _wifiAttemptMs = now;       // the stack is already retrying by itself
+        }
+    }
+
+    // Backup for when the stack has given up. The interval counts from the
+    // start of the attempt, so a slow access point gets all of it
+    if (!up && now - _wifiAttemptMs >= WIFI_RECONNECT_MS) {
+        Serial.println("[WiFi] No connection, restarting the attempt");
         WiFi.disconnect();
         delay(100);
         _connectWiFi();
-        if (_connected) _startServer();
     }
 }
 
@@ -659,19 +669,30 @@ String WebUI::ipAddress() const {
 }
 
 // ── Mutex helper ──────────────────────────────────────────
-bool WebUI::_withGen(std::function<void()> fn, TickType_t timeout) {
-    if (xSemaphoreTake(_genMutex, timeout) == pdTRUE) {
+bool WebUI::_withGen(std::function<void()> fn) {
+    if (xSemaphoreTake(_genMutex, pdMS_TO_TICKS(GEN_MUTEX_MS)) == pdTRUE) {
         fn();
         xSemaphoreGive(_genMutex);
         return true;
     }
     Serial.println("[Web] mutex timeout!");
+    _server.send(503, "text/plain", "generator busy, try again");
     return false;
+}
+
+// ── Argument parsing ──────────────────────────────────────
+// String::toDouble() turns "abc" into 0 and "10k" into 10. Here the whole
+// string has to be a finite number
+static bool parseNumber(const String& s, double& out) {
+    char* end = nullptr;
+    out = strtod(s.c_str(), &end);
+    return end != s.c_str() && *end == '\0' && std::isfinite(out);
 }
 
 // ── WiFi ──────────────────────────────────────────────────
 void WebUI::_connectWiFi() {
-    Serial.printf("[WiFi] Connecting to %s", WIFI_SSID);
+    Serial.printf("[WiFi] Connecting to %s\n", WIFI_SSID);
+    _wifiAttemptMs = millis();
 
     // Log the disconnect reason — registered once.
     // Codes: 200 BEACON_TIMEOUT / 201 NO_AP_FOUND — radio or power;
@@ -691,18 +712,6 @@ void WebUI::_connectWiFi() {
                                   // latency and missed beacons cost more than ~60 mA
     WiFi.setAutoReconnect(true);  // the stack reconnects itself; the watchdog is backup
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    uint32_t start = millis();
-    while (WiFi.status() != WL_CONNECTED &&
-           millis() - start < WIFI_CONNECT_TIMEOUT_MS) {
-        delay(400); Serial.print(".");
-    }
-    if (WiFi.status() == WL_CONNECTED) {
-        _connected = true;
-        Serial.printf("\n[WiFi] IP: %s\n", WiFi.localIP().toString().c_str());
-    } else {
-        _connected = false;
-        Serial.println("\n[WiFi] Failed — offline");
-    }
 }
 
 void WebUI::_startServer() {
@@ -728,6 +737,8 @@ void WebUI::_registerRoutes() {
     _server.on("/set/freq", [this](){ _handleSetFreq(); });
     _server.on("/set/wave", [this](){ _handleSetWave(); });
     _server.on("/set/step", [this](){ _handleSetStep(); });
+    _server.on("/step/up",     [this](){ _handleStep(true);   });
+    _server.on("/step/down",   [this](){ _handleStep(false);  });
     _server.on("/save",        [this](){ _handleSave();       });
     _server.on("/set/out",     [this](){ _handleSetOut();     });
     _server.on("/reboot",      [this](){ _handleReboot();     });
@@ -755,7 +766,7 @@ void WebUI::_handleStatus() {
     bool swAct = false, swLog = false;
     double swF0 = 0, swF1 = 0; uint32_t swT = 0; int swPct = 0;
 
-    _withGen([&](){
+    if (!_withGen([&](){
         freq    = _gen.getFrequency();
         waveIdx = (int)_gen.getWave();
         stepIdx = (int)_gen.getStep();
@@ -768,7 +779,7 @@ void WebUI::_handleStatus() {
         swF1    = _gen.sweepF1();
         swT     = _gen.sweepDurMs();
         swPct   = _gen.sweepProgress();
-    });
+    })) return;
 
     String j = "{";
     j += "\"freq\":"      + String(freq, 2)    + ",";
@@ -805,15 +816,15 @@ void WebUI::_handleSetFreq() {
         _server.send(400, "text/plain", "missing arg v");
         return;
     }
-    double requested = _server.arg("v").toDouble();
-    if (isnan(requested) || isinf(requested)) {   // toDouble() parses "nan", "inf"
-        _server.send(400, "text/plain", "bad freq: 0.1-12000000 Hz");
+    double requested = 0;
+    if (!parseNumber(_server.arg("v"), requested)) {
+        _server.send(400, "text/plain", "bad freq: plain number in Hz, 0.1-12000000");
         return;
     }
     double applied = 0;
     // Read the applied value inside the mutex — reading it after _withGen
     // would race with the UI task on core 1
-    _withGen([&](){ applied = _gen.setFrequency(requested); });
+    if (!_withGen([&](){ applied = _gen.setFrequency(requested); })) return;
     _changedFlag = true;
     Serial.printf("[Web] freq → %.2f Hz (requested %.2f)\n",
                   applied, requested);
@@ -838,7 +849,7 @@ void WebUI::_handleSetWave() {
         return;
     }
     const char* lbl = "";
-    _withGen([&](){ _gen.setWaveByIndex(idx); lbl = _gen.waveLabel(); });
+    if (!_withGen([&](){ _gen.setWaveByIndex(idx); lbl = _gen.waveLabel(); })) return;
     _changedFlag = true;
     Serial.printf("[Web] wave → %s\n", lbl);
     _handleStatus();
@@ -866,22 +877,37 @@ void WebUI::_handleSetStep() {
         return;
     }
     const char* lbl = "";
-    _withGen([&](){ _gen.setStepByIndex(idx); lbl = _gen.stepLabel(); });
+    if (!_withGen([&](){ _gen.setStepByIndex(idx); lbl = _gen.stepLabel(); })) return;
     _changedFlag = true;
     Serial.printf("[Web] step → %s\n", lbl);
     _handleStatus();
 }
 
+// One step up or down from the current frequency, like an encoder click
+void WebUI::_handleStep(bool up) {
+    double applied = 0;
+    if (!_withGen([&](){
+        if (up) _gen.stepUp(); else _gen.stepDown();
+        applied = _gen.getFrequency();
+    })) return;
+    _changedFlag = true;
+    Serial.printf("[Web] step %s → %.2f Hz\n", up ? "up" : "down", applied);
+    _handleStatus();
+}
+
 void WebUI::_handleSave() {
-    _withGen([&](){ _gen.saveSettings(); });
-    _server.send(200, "text/plain", "ok");
+    bool saved = false;
+    if (!_withGen([&](){ saved = _gen.saveSettings(); })) return;
+    if (saved) _server.send(200, "text/plain", "ok");
+    else       _server.send(500, "text/plain", "save failed");
 }
 
 void WebUI::_handleReboot() {
     // Save first: autosave is debounced by 5 s, so a reboot right after a
     // frequency change would otherwise lose it
-    _withGen([&](){ _gen.saveSettings(); });
-    _server.send(200, "text/plain", "rebooting");
+    bool saved = false;
+    if (!_withGen([&](){ saved = _gen.saveSettings(); })) return;
+    _server.send(200, "text/plain", saved ? "rebooting" : "rebooting, settings not saved");
     _server.client().stop();     // flush the response before restarting
     Serial.println("[Web] reboot requested");
     delay(200);
@@ -893,8 +919,14 @@ void WebUI::_handleSetOut() {
         _server.send(400, "text/plain", "missing arg v (0|1)");
         return;
     }
-    bool on = _server.arg("v").toInt() != 0;
-    _withGen([&](){ _gen.setOutput(on); });
+    String v = _server.arg("v");
+    v.toLowerCase();
+    bool on = (v == "1" || v == "on"  || v == "true");
+    if (!on && v != "0" && v != "off" && v != "false") {
+        _server.send(400, "text/plain", "bad out: 0|1");
+        return;
+    }
+    if (!_withGen([&](){ _gen.setOutput(on); })) return;
     _changedFlag = true;
     _handleStatus();
 }
@@ -904,20 +936,30 @@ void WebUI::_handleSweepStart() {
         _server.send(400, "text/plain", "need args: f0, f1, t (seconds)");
         return;
     }
-    double f0 = _server.arg("f0").toDouble();
-    double f1 = _server.arg("f1").toDouble();
-    float ts = _server.arg("t").toFloat();
-    bool  lg = _server.arg("mode") == "log";
-    if (lg && (f0 <= 0 || f1 <= 0)) {
-        _server.send(400, "text/plain", "log sweep needs f0,f1 > 0");
+    double f0 = 0, f1 = 0, ts = 0;
+    if (!parseNumber(_server.arg("f0"), f0) || !parseNumber(_server.arg("f1"), f1) ||
+        !parseNumber(_server.arg("t"), ts)) {
+        _server.send(400, "text/plain", "f0, f1 (Hz) and t (s) must be plain numbers");
+        return;
+    }
+    String mode = _server.arg("mode");
+    if (mode.length() && mode != "lin" && mode != "log") {
+        _server.send(400, "text/plain", "bad mode: lin|log");
         return;
     }
 
-    // NaN, negative or huge t must not reach the integer cast; 0 is rejected
+    // Negative or huge t must not reach the integer cast; 0 is rejected
     uint32_t durMs = (ts >= 0 && ts <= SWEEP_MAX_MS / 1000)
-                         ? (uint32_t)(ts * 1000.0f) : 0;
-    bool ok = false;
-    _withGen([&](){ ok = _gen.sweepStart(f0, f1, durMs, lg); });
+                         ? (uint32_t)lround(ts * 1000.0) : 0;
+    bool ok = false, outOn = true;
+    if (!_withGen([&](){
+        outOn = _gen.getOutput();
+        ok    = _gen.sweepStart(f0, f1, durMs, mode == "log");
+    })) return;
+    if (!outOn) {
+        _server.send(409, "text/plain", "output is off: turn it on first");
+        return;
+    }
     if (!ok) {
         _server.send(400, "text/plain",
                      "bad sweep params (freq 0.1-12e6 Hz, t 0.2-3600 s, f0 != f1)");
@@ -928,7 +970,7 @@ void WebUI::_handleSweepStart() {
 }
 
 void WebUI::_handleSweepStop() {
-    _withGen([&](){ _gen.sweepStop(); });
+    if (!_withGen([&](){ _gen.sweepStop(); })) return;
     _changedFlag = true;
     _handleStatus();
 }
@@ -962,8 +1004,8 @@ void WebUI::updateCpuLoad() {
     _cpuSampleMs  = now;
 
     // Idle-tick rate normalised by the time actually elapsed (ticks/ms).
-    // The first interval is skipped because it contains the blocking WiFi
-    // connect (up to 8 s) and would poison the baseline. The baseline then
+    // The first interval is skipped because it contains the WiFi start-up
+    // and would poison the baseline. The baseline then
     // self-corrects upward whenever the system turns out to be even more
     // idle than it was at calibration time.
     float rate = (float)idleTotal / (float)elapsed;

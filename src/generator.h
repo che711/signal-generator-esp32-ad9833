@@ -37,7 +37,8 @@ public:
     SignalGenerator();
 
     void begin();
-    void saveSettings();
+    // Returns false if NVS could not be written
+    bool saveSettings();
 
     // Rounds to 0.01 Hz and returns the value that was actually applied
     double setFrequency(double hz);
@@ -58,12 +59,12 @@ public:
 
     // ── Sweep ─────────────────────────────────────────────
     // Linear or logarithmic run from f0 to f1 over durMs.
-    // Returns false if the parameters are out of range. A manual
-    // setFrequency() (encoder or web) cancels an active sweep.
+    // Returns false if the parameters are out of range or the output is off.
+    // A manual setFrequency() (encoder or web) cancels an active sweep.
     bool sweepStart(double f0, double f1, uint32_t durMs, bool logMode);
     void sweepStop();
     bool sweepActive()   const { return _swActive; }
-    // Call from loop() WITH the mutex held. true — the frequency changed
+    // Call every SWEEP_TICK_MS WITH the mutex held. true — the frequency changed
     bool sweepTick(uint32_t nowMs);
     double   sweepF0()       const { return _swF0; }
     double   sweepF1()       const { return _swF1; }
@@ -95,7 +96,6 @@ private:
     double   _swF1      = 0;
     uint32_t _swDurMs   = 0;
     uint32_t _swStartMs = 0;
-    uint32_t _swTickMs  = 0;
     double   _swRetFreq = 0;   // freq before the sweep — restored on finish
 
     // Set the frequency WITHOUT cancelling the sweep (used by sweepTick)

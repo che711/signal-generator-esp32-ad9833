@@ -56,24 +56,33 @@ void SignalGenerator::_loadSettings() {
     Serial.println("[GEN] Settings loaded from NVS");
 }
 
-void SignalGenerator::saveSettings() {
-    _prefs.begin(NVS_NAMESPACE, false);
+bool SignalGenerator::saveSettings() {
+    if (!_prefs.begin(NVS_NAMESPACE, false)) {
+        Serial.println("[GEN] NVS open failed, settings not saved");
+        return false;
+    }
     bool changed = false;
+    bool ok      = true;
+    // During a sweep _freq is only a passing value: store the frequency the
+    // sweep returns to, otherwise a reboot starts at a random point of the run
+    double freq = _swActive ? _swRetFreq : _freq;
 
     // Write only what actually changed — saves flash erase/write cycles
     if (_prefs.getBytesLength("freq") != sizeof(double) ||
-        _prefs.getDouble("freq", -1.0) != _freq)
-        { _prefs.putDouble("freq", _freq); changed = true; }
+        _prefs.getDouble("freq", -1.0) != freq)
+        { ok &= _prefs.putDouble("freq", freq) > 0; changed = true; }
     if (_prefs.getUChar("wave", 255) != (uint8_t)_wave)
-        { _prefs.putUChar("wave", (uint8_t)_wave); changed = true; }
+        { ok &= _prefs.putUChar("wave", (uint8_t)_wave) > 0; changed = true; }
     if (_prefs.getUChar("step", 255) != (uint8_t)_step)
-        { _prefs.putUChar("step", (uint8_t)_step); changed = true; }
+        { ok &= _prefs.putUChar("step", (uint8_t)_step) > 0; changed = true; }
     if (_prefs.getUChar("out", 255) != (uint8_t)_outOn)
-        { _prefs.putUChar("out", (uint8_t)_outOn); changed = true; }
+        { ok &= _prefs.putUChar("out", (uint8_t)_outOn) > 0; changed = true; }
 
     _prefs.end();
-    if (changed) Serial.println("[GEN] Settings saved to NVS");
-    else         Serial.println("[GEN] NVS: nothing changed, skip write");
+    if      (!ok)     Serial.println("[GEN] NVS write failed");
+    else if (changed) Serial.println("[GEN] Settings saved to NVS");
+    else              Serial.println("[GEN] NVS: nothing changed, skip write");
+    return ok;
 }
 
 // ── Frequency ─────────────────────────────────────────────
@@ -100,11 +109,15 @@ void SignalGenerator::_writeFreq() {
     _dds.writeFrequencyRegister(0, word);
 }
 
-void SignalGenerator::stepUp()   { setFrequency(_freq + getStepHz()); }
-
-// A step that does not fit is skipped instead of being clamped to FREQ_MIN:
+// A step that does not fit is skipped instead of being clamped to the limit:
 // otherwise one click at 1 kHz with a 1 kHz step drops to 0.1 Hz, and the way
 // back up gives 1000.1 Hz. Below 1 Hz only the 0.1 Hz step can go
+void SignalGenerator::stepUp() {
+    double next = _freq + getStepHz();
+    // The margin absorbs binary rounding: 11999999.9 + 0.1 must reach 12 MHz
+    setFrequency(next > FREQ_MAX + 0.001 ? _freq : next);
+}
+
 void SignalGenerator::stepDown() {
     double next   = _freq - getStepHz();
     double lowest = (_step == STEP_01HZ) ? FREQ_MIN : 1.0;
@@ -123,19 +136,21 @@ void SignalGenerator::stepDown() {
 // stays clean — no clicks.
 
 bool SignalGenerator::sweepStart(double f0, double f1, uint32_t durMs, bool logMode) {
+    if (!_outOn) return false;          // a sweep nobody can see or measure
     // Written as !(in range) so that NaN is rejected too
     if (!(f0 >= FREQ_MIN && f0 <= FREQ_MAX)) return false;
     if (!(f1 >= FREQ_MIN && f1 <= FREQ_MAX)) return false;
     if (f0 == f1)                       return false;
     if (durMs < SWEEP_MIN_MS || durMs > SWEEP_MAX_MS) return false;
 
-    _swRetFreq = _freq;         // remember where to return when the sweep ends
+    // Remember where to return when the sweep ends. A restart mid-run keeps the
+    // original value: _freq is already somewhere inside the previous sweep
+    if (!_swActive) _swRetFreq = _freq;
     _swF0      = f0;
     _swF1      = f1;
     _swDurMs   = durMs;
     _swLog     = logMode;
     _swStartMs = millis();
-    _swTickMs  = 0;
     _swActive  = true;
     _applyFreq(f0);
     Serial.printf("[GEN] sweep %s %.1f -> %.1f Hz, %lu ms\n",
@@ -151,8 +166,6 @@ void SignalGenerator::sweepStop() {
 
 bool SignalGenerator::sweepTick(uint32_t nowMs) {
     if (!_swActive) return false;
-    if (nowMs - _swTickMs < SWEEP_TICK_MS) return false;
-    _swTickMs = nowMs;
 
     double p = (double)(nowMs - _swStartMs) / (double)_swDurMs;
     if (p >= 1.0) {                     // finished: restore the pre-sweep freq.

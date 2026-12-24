@@ -9,6 +9,7 @@ void Display::begin() {
     // 400 kHz instead of the default 100: a full sendBuffer() frame takes
     // ~22 ms instead of ~90, blocking loop() far less
     _u8g2.setBusClock(400000);
+    _u8g2.setI2CAddress(OLED_ADDR << 1);    // U8g2 wants the 8-bit form
     _u8g2.begin();
     _u8g2.setContrast(255);
     drawSplash();
