@@ -61,6 +61,13 @@ EncoderEvent Encoder::poll() {
     return _pollRotation();
 }
 
+void Encoder::discardPending() {
+    portENTER_CRITICAL(&_s_mux);
+    _s_delta = 0;
+    portEXIT_CRITICAL(&_s_mux);
+    _accum = 0;
+}
+
 EncoderEvent Encoder::_pollRotation() {
     // Atomically take what the ISR has accumulated
     portENTER_CRITICAL(&_s_mux);

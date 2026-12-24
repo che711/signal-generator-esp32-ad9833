@@ -21,6 +21,9 @@ public:
     EncoderEvent poll();
     bool isFast() const { return _fast; }
 
+    // Drop the rotation accumulated while nobody was polling
+    void discardPending();
+
 private:
     // ── Rotation (interrupt-driven) ───────────────────────
     int32_t  _accum;         // accumulated quadrature transitions

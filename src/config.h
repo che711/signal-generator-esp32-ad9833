@@ -16,13 +16,21 @@
 #define MDNS_HOSTNAME           "dds-gen"   // http://dds-gen.local
 
 // ── WiFi watchdog ─────────────────────────────────────────
-#define WIFI_RECONNECT_MS       10000
-#define WIFI_CONNECT_TIMEOUT_MS 8000
+#define WIFI_POLL_MS            250     // how often the link state is checked
+#define WIFI_RECONNECT_MS       30000   // time one attempt gets before a restart
+#define WIFI_CONNECT_TIMEOUT_MS 8000    // how long setup() waits for WiFi at boot
 
 // ── FreeRTOS tasks ────────────────────────────────────────
 #define TASK_WEB_STACK        8192
 #define TASK_WEB_PRIORITY        1
 #define TASK_WEB_CORE            0    // WebUI runs on core 0
+#define TASK_SWEEP_STACK      4096
+#define TASK_SWEEP_PRIORITY      2    // above loop(): the OLED redraw must not delay a tick
+#define TASK_SWEEP_CORE          1
+
+// Longest wait for the generator mutex. The slowest holder is an NVS write
+// (tens of ms), so running into this limit means a real fault
+#define GEN_MUTEX_MS           500
 
 // ── Sweep ─────────────────────────────────────────────────
 #define SWEEP_TICK_MS      10    // frequency recalc period (100 steps/s)
@@ -43,7 +51,7 @@
 // ── I2C (SSD1306) ─────────────────────────────────────────
 #define OLED_SDA_PIN            21
 #define OLED_SCL_PIN            22
-#define OLED_ADDR               0x3C
+#define OLED_ADDR               0x3C    // 7-bit address; some modules use 0x3D
 
 // ── KY-040 encoder ────────────────────────────────────────
 #define ENC_CLK_PIN             34
