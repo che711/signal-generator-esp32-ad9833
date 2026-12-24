@@ -23,7 +23,7 @@ restored on boot.
 | Sweep | Linear / logarithmic frequency sweep, 0.2 s – 1 h, phase-continuous |
 | Output enable | Mute button (web/API): DDS sleep, settings kept, state survives reboot. An encoder click also turns the output back on |
 | Addressing | IP address shown on the OLED at boot; optional mDNS alias `http://dds-gen.local` |
-| Persistence | Auto-save to NVS 5 s after the last change + manual save from web UI |
+| Persistence | Auto-save to NVS 5 s after the last change + manual save from web UI. During a sweep the pre-sweep frequency is saved |
 | WiFi watchdog | Automatic reconnect if the connection drops |
 | Display | SSD1306 128×64 OLED (I2C), frequency shown down to the current step |
 | Control | KY-040 rotary encoder (interrupt-driven quadrature decoder) |
@@ -38,10 +38,13 @@ restored on boot.
 
 | Action | Result |
 |--------|--------|
-| Rotate encoder | Increase / decrease frequency by current step |
+| Rotate encoder | Increase / decrease frequency by current step. A step that would leave the frequency range is skipped; steps of 1 Hz and larger stop at 1 Hz |
 | Fast rotation | Step × 10 acceleration (turning down, at most 10% of the frequency per click, but never less than one step) |
 | Short press | Cycle waveform (SINE → TRI → SQR → SQR/2). If the output is OFF, turn it on |
 | Long press (>0.8s) | Cycle frequency step decade |
+
+The encoder responds once the main screen appears: up to 8 s of waiting for
+WiFi, plus 3 s for the IP screen. Rotation before that is ignored.
 
 ### Web interface
 
@@ -67,15 +70,25 @@ HTTP API used by the page (usable from scripts too):
 | `GET /set/freq?v=<hz>` | Set frequency (0.1 – 12 000 000 Hz) |
 | `GET /set/wave?v=<name>` | Waveform: `sine`, `tri`, `sqr`, `sqr2` (legacy `0`-`3` accepted) |
 | `GET /set/step?v=<size>` | Encoder step, Hz added per click: `0.1`,`1`,`10`,`100`,`1k`,`10k`,`100k`,`1m` (legacy `0`-`7`) |
-| `GET /set/out?v=<0\|1>` | Output enable: `0` mutes the DDS (sleep, ~0 V out), `1` restores the selected waveform |
+| `GET /step/up`, `GET /step/down` | Move the frequency by one encoder step |
+| `GET /set/out?v=<0\|1>` | Output enable: `0` mutes the DDS (sleep, ~0 V out), `1` restores the selected waveform (`off`/`on` and `false`/`true` also work) |
 | `GET /save` | Persist current settings to NVS |
 | `GET /reboot` | Save settings, then restart the device (`ESP.restart()`) |
-| `GET /sweep/start?f0=&f1=&t=&mode=` | Frequency sweep f0 → f1 Hz over `t` seconds, `mode` = `lin` \| `log` |
+| `GET /sweep/start?f0=&f1=&t=&mode=` | Frequency sweep f0 → f1 Hz over `t` seconds, `mode` = `lin` (default) \| `log`. The output must be on |
 | `GET /sweep/stop` | Stop sweep mid-run: frequency stays at its current value. A sweep that finishes on its own returns to the pre-sweep frequency |
 
-Every `/set/*` and `/sweep/*` endpoint replies with the same JSON as `/status`,
-reflecting the state actually applied (frequency is clamped to the valid range;
-`nan`/`inf` and bad sweep parameters get a 400).
+Every `/set/*`, `/step/*` and `/sweep/*` endpoint replies with the same JSON as
+`/status`, reflecting the state actually applied. `/set/freq` clamps the
+frequency to the valid range.
+
+Errors come back as plain text with the reason:
+
+| Code | When |
+| ---- | ---- |
+| `400` | Missing or invalid argument. Frequencies and times must be plain numbers: `10000`, not `10k` |
+| `409` | `/sweep/start` while the output is off |
+| `500` | `/save` could not write to NVS |
+| `503` | The generator is busy, try again |
 
 <details>
 <summary><b>curl examples</b> — scripts, Robot Framework, lab automation</summary>
@@ -92,6 +105,9 @@ curl http://$DDS/status
 # 10 kHz sine
 curl "http://$DDS/set/freq?v=10000"
 curl "http://$DDS/set/wave?v=sine"   # sine | tri | sqr | sqr2
+
+# One encoder step up
+curl http://$DDS/step/up
 
 # Log sweep 10 Hz -> 100 kHz over 10 s (Bode plot on the scope)
 curl "http://$DDS/sweep/start?f0=10&f1=100000&t=10&mode=log"
@@ -203,7 +219,9 @@ coordinates as its part:
 | Frame | `frame.stl` | `frame_label_OUT.stl` |
 | Top panel | `top_panel.stl` | `top_panel_label_arrows.stl` |
 | Bottom cover | `bottom_cover.stl` | `bottom_cover_label.stl` |
-| Knob, encoder spacer, encoder bracket, clamp | `knob.stl`, `encoder_spacer.stl`, `encoder_bracket.stl`, `clamp_30mm.stl` | — |
+| Knob, encoder spacer, encoder bracket | `knob.stl`, `encoder_spacer.stl`, `encoder_bracket.stl` | — |
+
+The 30 mm clamp and the printed hardware have no STL, they are only in the `.3mf`.
 
 For a multicolour print from STL, open the body and the label together and
 load them as **one object with several parts** (Bambu Studio, OrcaSlicer and
@@ -231,13 +249,15 @@ Everything else is in [src/config.h](src/config.h):
 
 ```c
 #define MDNS_HOSTNAME  "dds-gen"      // optional alias → http://dds-gen.local
+#define OLED_ADDR      0x3C           // some OLED modules use 0x3D
 ```
 
 `MDNS_HOSTNAME` only sets up the optional `.local` alias; the device is
 always reachable by IP regardless of whether mDNS resolves on your network.
 
 If WiFi is unavailable the generator still works standalone with the
-encoder and OLED.
+encoder and OLED, after waiting up to 8 s for the network at boot. It keeps
+trying to connect in the background, and the OLED shows the IP once it succeeds.
 
 > Don't commit real WiFi credentials to a public repository.
 
@@ -285,7 +305,7 @@ signal-generator-esp32-ad9833/
 ├── docs/
 │   └── case/
 │       ├── signal_generator_case.3mf  # Bambu Studio project: all parts, colours, print settings
-│       └── stl/                       # one STL per part, coloured labels as separate STLs
+│       └── stl/                       # STL files of the case parts, coloured labels as separate STLs
 ├── .github/workflows/build.yml        # CI: PlatformIO build on push / PR
 ├── wiring.md             # Full wiring guide + ASCII schematic
 ├── platformio.ini
@@ -337,7 +357,7 @@ At 115200 baud the device prints events:
 [DDS] Booting...
 [GEN] Settings loaded from NVS
 [GEN] freq=1000.00Hz wave=0 step=4
-[WiFi] Connecting to SkyNet....
+[WiFi] Connecting to MyNetwork
 [WiFi] IP: 192.168.1.45
 [mDNS] http://dds-gen.local
 [Web] http://192.168.1.45
