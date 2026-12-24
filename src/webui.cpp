@@ -480,7 +480,11 @@ async function setStep(i){
 
 async function nudge(dir){
   const cur=parseFloat(document.getElementById('freqIn').value)||1000;
-  const nv=Math.max(0.1,Math.min(12000000,cur+dir*STEPS[curStep]));
+  // Same rule as SignalGenerator::stepDown(): a step that does not fit is
+  // skipped, otherwise 1 kHz - 1 kHz gives 0.1 Hz and the way back 1000.1 Hz
+  const next=cur+dir*STEPS[curStep];
+  const lowest=curStep===0?0.1:1;
+  const nv=next<lowest?cur:Math.min(12000000,next);
   const d=await api('/set/freq?v='+nv);
   if(d) applyStatus(d);
 }

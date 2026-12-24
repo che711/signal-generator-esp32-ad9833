@@ -214,11 +214,22 @@ label part its own filament. For a single-colour print, use the body STL only.
 
 ## Configuration
 
-Before flashing, edit [src/config.h](src/config.h):
+Before flashing, create `src/secrets.h` with your WiFi credentials (2.4 GHz
+network, the ESP32 has no 5 GHz radio):
 
 ```c
+#pragma once
 #define WIFI_SSID      "YourNetwork"
 #define WIFI_PASSWORD  "YourPassword"
+```
+
+The file is listed in `.gitignore`, so the password never gets into a commit.
+Without it the firmware still builds, with a warning and placeholder
+credentials, and the device stays offline.
+
+Everything else is in [src/config.h](src/config.h):
+
+```c
 #define MDNS_HOSTNAME  "dds-gen"      // optional alias → http://dds-gen.local
 ```
 
@@ -265,7 +276,8 @@ pio device monitor
 signal-generator-esp32-ad9833/
 ├── src/
 │   ├── main.cpp          # Setup & main loop, autosave logic
-│   ├── config.h          # Pins, WiFi credentials, timings
+│   ├── config.h          # Pins, timings, network settings
+│   ├── secrets.h         # WiFi credentials (create it yourself, ignored by git)
 │   ├── generator.h/.cpp  # AD9833 wrapper (frequency, waveform, step, NVS)
 │   ├── encoder.h/.cpp    # KY-040 encoder (ISR quadrature decoder, debounced button)
 │   ├── display.h/.cpp    # SSD1306 OLED screens

@@ -40,6 +40,9 @@
 # debug information files
 *.dwo
 
+# WiFi credentials
+src/secrets.h
+
 # IDE files
 .vscode/
 .pio/
