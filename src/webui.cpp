@@ -745,11 +745,11 @@ void WebUI::_handleStatus() {
     int32_t  rssi      = WiFi.RSSI();
     uint32_t uptime    = millis() / 1000;
 
-    float freq = 0; int waveIdx = 0; int stepIdx = 0;
+    double freq = 0; int waveIdx = 0; int stepIdx = 0;
     const char* waveLbl = ""; const char* stepLbl = "";
     bool outOn = true;
     bool swAct = false, swLog = false;
-    float swF0 = 0, swF1 = 0; uint32_t swT = 0; int swPct = 0;
+    double swF0 = 0, swF1 = 0; uint32_t swT = 0; int swPct = 0;
 
     _withGen([&](){
         freq    = _gen.getFrequency();
@@ -801,8 +801,8 @@ void WebUI::_handleSetFreq() {
         _server.send(400, "text/plain", "missing arg v");
         return;
     }
-    float requested = _server.arg("v").toFloat();
-    float applied = 0;
+    double requested = _server.arg("v").toDouble();
+    double applied = 0;
     // Read the applied value inside the mutex — reading it after _withGen
     // would race with the UI task on core 1
     _withGen([&](){ applied = _gen.setFrequency(requested); });
@@ -896,8 +896,8 @@ void WebUI::_handleSweepStart() {
         _server.send(400, "text/plain", "need args: f0, f1, t (seconds)");
         return;
     }
-    float f0 = _server.arg("f0").toFloat();
-    float f1 = _server.arg("f1").toFloat();
+    double f0 = _server.arg("f0").toDouble();
+    double f1 = _server.arg("f1").toDouble();
     float ts = _server.arg("t").toFloat();
     bool  lg = _server.arg("mode") == "log";
     if (lg && (f0 <= 0 || f1 <= 0)) {

@@ -5,7 +5,7 @@
 A compact, standalone function generator built with an ESP32 microcontroller
 and the AD9833 DDS module. Controlled via a rotary encoder or a built-in
 web interface, with status shown on a 0.96" SSD1306 OLED screen.
-Settings (frequency, waveform, step) are persisted to flash (NVS) and
+Settings (frequency, waveform, step, output on/off) are persisted to flash (NVS) and
 restored on boot.
 
 ---

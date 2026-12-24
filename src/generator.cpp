@@ -1,8 +1,8 @@
 #include "generator.h"
 
-static const float STEP_HZ_TABLE[] = {
-    0.1f, 1.0f, 10.0f, 100.0f,
-    1000.0f, 10000.0f, 100000.0f, 1000000.0f
+static const double STEP_HZ_TABLE[] = {
+    0.1, 1.0, 10.0, 100.0,
+    1000.0, 10000.0, 100000.0, 1000000.0
 };
 static const char* STEP_LABELS[] = {
     "0.1Hz","1Hz","10Hz","100Hz",
@@ -14,7 +14,7 @@ static const char* WAVE_LABELS[] = {
 
 SignalGenerator::SignalGenerator()
     : _dds(GEN_CS_PIN),
-      _freq(1000.0f),
+      _freq(1000.0),
       _wave(WAVE_SINE),
       _step(STEP_1KHZ)
 {}
@@ -24,11 +24,13 @@ void SignalGenerator::begin() {
     // GPIO12 is a strapping pin (MTDI): a pull-up on it at boot switches the
     // flash voltage and can brick the boot. Hence MISO = -1.
     SPI.begin(GEN_SCK_PIN, -1, GEN_MOSI_PIN, GEN_CS_PIN);
-    _dds.begin();
+    // Settings come first and a muted DDS is put to sleep before the frequency
+    // is written: _dds.begin() wakes the chip, so this keeps the blip minimal
     _loadSettings();
-    _dds.setFrequency(_freq);
-    if (_outOn) _applyWave();
-    else        _dds.setWave(AD9833_OFF);
+    _dds.begin();
+    if (!_outOn) _dds.setWave(AD9833_OFF);
+    _writeFreq();
+    _applyWave();                   // does nothing while the output is off
     Serial.printf("[GEN] freq=%.2fHz wave=%d step=%d\n",
                   _freq, (int)_wave, (int)_step);
 }
@@ -37,9 +39,14 @@ void SignalGenerator::begin() {
 
 void SignalGenerator::_loadSettings() {
     _prefs.begin(NVS_NAMESPACE, true);
-    float    f = _prefs.getFloat("freq", 1000.0f);
+    // Older firmware stored "freq" as a 4-byte float; saveSettings() replaces
+    // it with a double
+    double   f = (_prefs.getBytesLength("freq") == sizeof(float))
+                     ? _prefs.getFloat("freq", 1000.0f)
+                     : _prefs.getDouble("freq", 1000.0);
     uint8_t  w = _prefs.getUChar("wave", 0);
     uint8_t  s = _prefs.getUChar("step", 4);
+    _outOn     = _prefs.getUChar("out", 1) != 0;
     _prefs.end();
 
     _freq = constrain(f, FREQ_MIN, FREQ_MAX);
@@ -53,12 +60,15 @@ void SignalGenerator::saveSettings() {
     bool changed = false;
 
     // Write only what actually changed — saves flash erase/write cycles
-    if (_prefs.getFloat("freq", -1.0f) != _freq)
-        { _prefs.putFloat("freq", _freq); changed = true; }
+    if (_prefs.getBytesLength("freq") != sizeof(double) ||
+        _prefs.getDouble("freq", -1.0) != _freq)
+        { _prefs.putDouble("freq", _freq); changed = true; }
     if (_prefs.getUChar("wave", 255) != (uint8_t)_wave)
         { _prefs.putUChar("wave", (uint8_t)_wave); changed = true; }
     if (_prefs.getUChar("step", 255) != (uint8_t)_step)
         { _prefs.putUChar("step", (uint8_t)_step); changed = true; }
+    if (_prefs.getUChar("out", 255) != (uint8_t)_outOn)
+        { _prefs.putUChar("out", (uint8_t)_outOn); changed = true; }
 
     _prefs.end();
     if (changed) Serial.println("[GEN] Settings saved to NVS");
@@ -67,17 +77,26 @@ void SignalGenerator::saveSettings() {
 
 // ── Frequency ─────────────────────────────────────────────
 
-float SignalGenerator::setFrequency(float hz) {
+double SignalGenerator::setFrequency(double hz) {
     _swActive = false;          // manual change cancels a running sweep
-    _applyFreq(hz);
+    // 0.1 has no exact binary form: rounding to 0.01 Hz (what /status reports,
+    // finer than the DDS step of ~0.093 Hz) keeps repeated steps from drifting
+    _applyFreq(round(hz * 100.0) / 100.0);
     return _freq;
 }
 
-void SignalGenerator::_applyFreq(float hz) {
+void SignalGenerator::_applyFreq(double hz) {
     hz = constrain(hz, FREQ_MIN, FREQ_MAX);
     if (hz == _freq) return;
     _freq = hz;
-    _dds.setFrequency(_freq);
+    _writeFreq();
+}
+
+// AD9833::setFrequency() takes a float and would lose the 0.1 Hz step again,
+// so the 28-bit tuning word is computed here
+void SignalGenerator::_writeFreq() {
+    uint32_t word = (uint32_t)lround(_freq * 268435456.0 / DDS_CLOCK_HZ);  // 2^28
+    _dds.writeFrequencyRegister(0, word);
 }
 
 void SignalGenerator::stepUp()   { setFrequency(_freq + getStepHz()); }
@@ -93,7 +112,7 @@ void SignalGenerator::stepDown() { setFrequency(_freq - getStepHz()); }
 // The AD9833 changes frequency without a phase discontinuity, so the output
 // stays clean — no clicks.
 
-bool SignalGenerator::sweepStart(float f0, float f1, uint32_t durMs, bool logMode) {
+bool SignalGenerator::sweepStart(double f0, double f1, uint32_t durMs, bool logMode) {
     if (f0 < FREQ_MIN || f0 > FREQ_MAX) return false;
     if (f1 < FREQ_MIN || f1 > FREQ_MAX) return false;
     if (f0 == f1)                       return false;
@@ -124,16 +143,16 @@ bool SignalGenerator::sweepTick(uint32_t nowMs) {
     if (nowMs - _swTickMs < SWEEP_TICK_MS) return false;
     _swTickMs = nowMs;
 
-    float p = (float)(nowMs - _swStartMs) / (float)_swDurMs;
-    if (p >= 1.0f) {                    // finished: restore the pre-sweep freq.
+    double p = (double)(nowMs - _swStartMs) / (double)_swDurMs;
+    if (p >= 1.0) {                     // finished: restore the pre-sweep freq.
         _swActive = false;              // A manual /sweep/stop instead keeps the
         _applyFreq(_swRetFreq);         // current one, to catch a point by hand
         Serial.printf("[GEN] sweep done, back to %.2f Hz\n", _freq);
         return true;
     }
 
-    float f = _swLog
-        ? _swF0 * powf(_swF1 / _swF0, p)
+    double f = _swLog
+        ? _swF0 * pow(_swF1 / _swF0, p)
         : _swF0 + (_swF1 - _swF0) * p;
     _applyFreq(f);
     return true;
@@ -198,7 +217,7 @@ void SignalGenerator::nextStep() {
 
 // ── Labels ────────────────────────────────────────────────
 
-float SignalGenerator::getStepHz() const {
+double SignalGenerator::getStepHz() const {
     return STEP_HZ_TABLE[_step];
 }
 
@@ -211,12 +230,12 @@ const char* SignalGenerator::stepLabel() const {
 }
 
 String SignalGenerator::freqLabel() const {
-    float f = _freq;
-    if      (f >= 1000000.0f) return String(f / 1000000.0f, 4) + " MHz";
-    else if (f >= 1000.0f)    return String(f / 1000.0f,    3) + " kHz";
+    double f = _freq;
+    if      (f >= 1000000.0) return String(f / 1000000.0, 4) + " MHz";
+    else if (f >= 1000.0)    return String(f / 1000.0,    3) + " kHz";
     // Below 1 kHz the fractional part matters (step can be 0.1 Hz),
     // so 123.5 Hz must not be shown as "123 Hz"
-    float frac = f - (long)f;
-    if (frac > 0.001f) return String(f, 1) + " Hz";
+    double frac = f - (long)f;
+    if (frac > 0.001) return String(f, 1) + " Hz";
     return String((long)f) + " Hz";
 }
