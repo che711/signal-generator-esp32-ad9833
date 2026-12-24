@@ -1,8 +1,15 @@
 #pragma once
 
 // ── Wi-Fi ─────────────────────────────────────────────────
-#define WIFI_SSID      "network"
-#define WIFI_PASSWORD  "password"
+// Real credentials live in src/secrets.h, which git ignores (see README).
+// Never put them here: this file is public
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#warning "src/secrets.h not found: placeholder WiFi credentials, the device will stay offline"
+#define WIFI_SSID      "your-ssid"
+#define WIFI_PASSWORD  "your-password"
+#endif
 
 // ── Web server ────────────────────────────────────────────
 #define WEB_PORT                80
